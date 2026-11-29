@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.snip.app.SnipApplication
 import com.snip.app.ai.AiProvider
+import com.snip.app.ai.ModelPricing
 import com.snip.app.capture.SelectionMode
 import com.snip.app.settings.ActivationMode
 import com.snip.app.settings.EdgePosition
@@ -739,38 +741,102 @@ private fun ChatHistoryRow(
 @Composable
 private fun TokenUsageSection(app: SnipApplication) {
     val totals by app.database.usageDao().observeTotalsByModel().collectAsState(initial = emptyList())
+    val records by app.database.usageDao().observeRecordsForChart().collectAsState(initial = emptyList())
 
     if (totals.isEmpty()) {
         Text("아직 기록된 사용량이 없어요", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
         return
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        totals.forEach { row ->
-            val providerLabel = runCatching { AiProvider.valueOf(row.provider).label }.getOrDefault(row.provider)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0x0AFFFFFF))
-                    .border(BorderStroke(1.dp, CardBorder), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("$providerLabel · ${row.model}", color = Color.White, fontWeight = FontWeight.Medium)
-                    Text(
-                        "총 ${(row.totalInputTokens + row.totalOutputTokens).formatTokenCount()}",
-                        color = SnipBlue,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
+    val dailyTotals = remember(records) {
+        records
+            .groupBy { it.day }
+            .mapValues { (_, dayRecords) ->
+                val tokens = dayRecords.sumOf { it.inputTokens + it.outputTokens }
+                val cost = dayRecords.sumOf { ModelPricing.estimateCostUsd(it.model, it.inputTokens, it.outputTokens) ?: 0.0 }
+                DailyBar(tokens = tokens, costUsd = cost)
+            }
+            .toSortedMap()
+            .values
+            .toList()
+            .takeLast(14)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (dailyTotals.isNotEmpty()) {
+            val periodTokens = dailyTotals.sumOf { it.tokens }
+            val periodCost = dailyTotals.sumOf { it.costUsd }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "입력 ${row.totalInputTokens.formatTokenCount()} · 출력 ${row.totalOutputTokens.formatTokenCount()} · ${row.turnCount}회",
+                    "최근 ${dailyTotals.size}일 · 토큰 ${periodTokens.formatTokenCount()} · 추정 비용 \$${"%.2f".format(periodCost)}",
                     color = TextMuted,
                     style = MaterialTheme.typography.labelSmall,
                 )
+                TokenUsageBarChart(dailyTotals)
             }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            totals.forEach { row ->
+                val providerLabel = runCatching { AiProvider.valueOf(row.provider).label }.getOrDefault(row.provider)
+                val cost = ModelPricing.estimateCostUsd(row.model, row.totalInputTokens, row.totalOutputTokens)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0x0AFFFFFF))
+                        .border(BorderStroke(1.dp, CardBorder), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("$providerLabel · ${row.model}", color = Color.White, fontWeight = FontWeight.Medium)
+                        Text(
+                            "총 ${(row.totalInputTokens + row.totalOutputTokens).formatTokenCount()}" +
+                                (cost?.let { " · \$${"%.2f".format(it)}" } ?: ""),
+                            color = SnipBlue,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Text(
+                        "입력 ${row.totalInputTokens.formatTokenCount()} · 출력 ${row.totalOutputTokens.formatTokenCount()} · ${row.turnCount}회",
+                        color = TextMuted,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class DailyBar(val tokens: Int, val costUsd: Double)
+
+/** Plain Canvas bars, oldest day on the left — no charting library needed for something this
+ * simple, and it stays visually consistent with the rest of the app's hand-drawn UI (pen icon,
+ * glow border, etc. are all Canvas too). */
+@Composable
+private fun TokenUsageBarChart(bars: List<DailyBar>) {
+    val maxTokens = (bars.maxOfOrNull { it.tokens } ?: 0).coerceAtLeast(1)
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(120.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0x0AFFFFFF))
+            .border(BorderStroke(1.dp, CardBorder), RoundedCornerShape(10.dp))
+            .padding(8.dp),
+    ) {
+        val barGap = 4.dp.toPx()
+        val barWidth = (size.width - barGap * (bars.size - 1).coerceAtLeast(0)) / bars.size
+        bars.forEachIndexed { index, bar ->
+            val barHeight = size.height * (bar.tokens.toFloat() / maxTokens)
+            val left = index * (barWidth + barGap)
+            drawRoundRect(
+                color = SnipBlue.copy(alpha = if (bar.tokens > 0) 0.85f else 0.15f),
+                topLeft = androidx.compose.ui.geometry.Offset(left, size.height - barHeight),
+                size = androidx.compose.ui.geometry.Size(barWidth, barHeight.coerceAtLeast(2.dp.toPx())),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+            )
         }
     }
 }

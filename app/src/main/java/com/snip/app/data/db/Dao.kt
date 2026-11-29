@@ -50,6 +50,18 @@ data class ModelUsageTotals(
     val turnCount: Int,
 )
 
+/** One row per usage record, with its calendar day precomputed — kept un-grouped (unlike
+ * ModelUsageTotals) because cost depends on each record's own model, and SQL has no idea what
+ * a model costs. Grouping by day *and* turning tokens into dollars both happen in Kotlin,
+ * over this. */
+data class UsageRecordForChart(
+    val day: String,
+    val provider: String,
+    val model: String,
+    val inputTokens: Int,
+    val outputTokens: Int,
+)
+
 @Dao
 interface UsageDao {
     @Insert
@@ -67,4 +79,15 @@ interface UsageDao {
         """
     )
     fun observeTotalsByModel(): Flow<List<ModelUsageTotals>>
+
+    // 'localtime' so a day's bucket matches the device's own calendar day, not UTC's.
+    @Query(
+        """
+        SELECT strftime('%Y-%m-%d', createdAt / 1000, 'unixepoch', 'localtime') AS day,
+               provider, model, inputTokens, outputTokens
+        FROM usage_records
+        ORDER BY createdAt ASC
+        """
+    )
+    fun observeRecordsForChart(): Flow<List<UsageRecordForChart>>
 }
