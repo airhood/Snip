@@ -21,3 +21,16 @@ data class MessageEntity(
     val imagePath: String?,
     val createdAt: Long,
 )
+
+/** One row per assistant turn that reported usage. Kept separate from MessageEntity (rather
+ * than adding columns to it) so deleting a conversation doesn't erase its contribution to the
+ * per-model stats — no FK/cascade to conversations on purpose. */
+@Entity(tableName = "usage_records")
+data class UsageRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val provider: String,
+    val model: String,
+    val inputTokens: Int,
+    val outputTokens: Int,
+    val createdAt: Long,
+)

@@ -54,6 +54,8 @@ data class ChatTurn(
 sealed class StreamEvent {
     data class TextDelta(val text: String) : StreamEvent()
     data class Error(val message: String) : StreamEvent()
+    /** Emitted once, before Done, when the provider reports token counts for the turn. */
+    data class Usage(val inputTokens: Int, val outputTokens: Int) : StreamEvent()
     data object Done : StreamEvent()
 }
 

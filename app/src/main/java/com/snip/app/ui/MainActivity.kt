@@ -283,6 +283,24 @@ private fun SettingsTabContent(app: SnipApplication, modifier: Modifier = Modifi
                 SettingsSection(title = "API 설정") {
                     ApiSettingsSection(app, settings)
                 }
+
+                SettingsSection(title = "이미지 컨텍스트") {
+                    Text(
+                        "대화를 이어갈 때 최근 이미지 몇 장까지 다시 전송할지 — 오래된 이미지는 글자만 남고 전송에서 빠져요",
+                        color = TextMuted,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(1, 3, 5, 10).forEach { size ->
+                            SegmentChip(
+                                label = "${size}장",
+                                selected = settings.imageContextWindowSize == size,
+                                onClick = { scope.launch { app.settingsRepository.setImageContextWindowSize(size) } },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
             }
 
             SettingsSection(title = "캡처 화면") {
@@ -331,6 +349,10 @@ private fun SettingsTabContent(app: SnipApplication, modifier: Modifier = Modifi
                     onValueChange = { scope.launch { app.settingsRepository.setDefaultPrompt(it) } },
                     placeholder = "Intent 방식일 때 가능하면 함께 전달돼요",
                 )
+            }
+
+            SettingsSection(title = "모델별 토큰 사용량") {
+                TokenUsageSection(app)
             }
 
             Spacer(Modifier.height(8.dp))
@@ -711,3 +733,46 @@ private fun ChatHistoryRow(
         )
     }
 }
+
+/** Per-model token totals across every "자체 API 연동" turn ever sent — usage rows survive even
+ * after the conversation that generated them is deleted, since they live in their own table. */
+@Composable
+private fun TokenUsageSection(app: SnipApplication) {
+    val totals by app.database.usageDao().observeTotalsByModel().collectAsState(initial = emptyList())
+
+    if (totals.isEmpty()) {
+        Text("아직 기록된 사용량이 없어요", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+        return
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        totals.forEach { row ->
+            val providerLabel = runCatching { AiProvider.valueOf(row.provider).label }.getOrDefault(row.provider)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x0AFFFFFF))
+                    .border(BorderStroke(1.dp, CardBorder), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("$providerLabel · ${row.model}", color = Color.White, fontWeight = FontWeight.Medium)
+                    Text(
+                        "총 ${(row.totalInputTokens + row.totalOutputTokens).formatTokenCount()}",
+                        color = SnipBlue,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Text(
+                    "입력 ${row.totalInputTokens.formatTokenCount()} · 출력 ${row.totalOutputTokens.formatTokenCount()} · ${row.turnCount}회",
+                    color = TextMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
+    }
+}
+
+private fun Int.formatTokenCount(): String = "%,d".format(this)

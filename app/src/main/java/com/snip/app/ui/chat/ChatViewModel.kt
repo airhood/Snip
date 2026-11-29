@@ -13,6 +13,7 @@ import com.snip.app.ai.aiClientFor
 import com.snip.app.capture.CaptureStore
 import com.snip.app.data.db.ConversationEntity
 import com.snip.app.data.db.MessageEntity
+import com.snip.app.data.db.UsageRecordEntity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -98,6 +99,7 @@ class ChatViewModel(private val app: SnipApplication) : ViewModel() {
             // explicit completion event/marker, again from the connection's onClosed — so
             // guard against persisting (and displaying) the same reply a second time.
             var persisted = false
+            var usage: StreamEvent.Usage? = null
             client.streamReply(apiKey, model, turns).collect { event ->
                 when (event) {
                     is StreamEvent.TextDelta -> {
@@ -107,11 +109,13 @@ class ChatViewModel(private val app: SnipApplication) : ViewModel() {
                     is StreamEvent.Error -> {
                         _state.value = _state.value.copy(isStreaming = false, error = event.message)
                     }
+                    is StreamEvent.Usage -> usage = event
                     is StreamEvent.Done -> {
                         _state.value = _state.value.copy(isStreaming = false)
                         if (!persisted && builder.isNotEmpty()) {
                             persisted = true
                             persistMessage(cid, ChatRole.ASSISTANT, builder.toString(), null)
+                            usage?.let { recordUsage(provider, model, it) }
                         }
                     }
                 }
@@ -131,9 +135,25 @@ class ChatViewModel(private val app: SnipApplication) : ViewModel() {
 
     private suspend fun buildTurnsForRequest(conversationId: Long): List<ChatTurn> {
         val entities = app.database.messageDao().getForConversation(conversationId)
+        // Every turn resends the *entire* history, so an old image re-encoded as base64 text on
+        // every single follow-up made a long-lived, often-reused conversation's request body
+        // grow unboundedly — slower each time, and eventually large enough that serializing it
+        // to a JSON string threw OutOfMemoryError outright. The model already "saw" an old image
+        // when it answered about it; only the most recent few (user-configurable) actually need
+        // to travel again.
+        val imageWindowSize = app.settingsRepository.settings.first().imageContextWindowSize
+        val idsToKeepImageFor = entities
+            .filter { it.imagePath != null }
+            .takeLast(imageWindowSize)
+            .map { it.id }
+            .toSet()
         return entities.map { entity ->
-            val images = entity.imagePath?.let { CaptureStore.base64PngFromPath(it) }
-                ?.let { listOf(ImageAttachment(it)) } ?: emptyList()
+            val images = if (entity.id in idsToKeepImageFor) {
+                entity.imagePath?.let { CaptureStore.base64PngFromPath(it) }
+                    ?.let { listOf(ImageAttachment(it)) } ?: emptyList()
+            } else {
+                emptyList()
+            }
             ChatTurn(
                 role = if (entity.role == "USER") ChatRole.USER else ChatRole.ASSISTANT,
                 text = entity.text,
@@ -165,6 +185,18 @@ class ChatViewModel(private val app: SnipApplication) : ViewModel() {
             existing.copy(
                 title = newTitle?.takeIf { it.isNotBlank() } ?: existing.title,
                 updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    private suspend fun recordUsage(provider: AiProvider, model: String, usage: StreamEvent.Usage) {
+        app.database.usageDao().insert(
+            UsageRecordEntity(
+                provider = provider.name,
+                model = model,
+                inputTokens = usage.inputTokens,
+                outputTokens = usage.outputTokens,
+                createdAt = System.currentTimeMillis(),
             ),
         )
     }

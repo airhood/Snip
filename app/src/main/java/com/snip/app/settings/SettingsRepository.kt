@@ -29,6 +29,10 @@ data class SnipSettings(
     val modelByProvider: Map<AiProvider, String> = AiProvider.entries.associateWith { it.defaultModel },
     val defaultSelectionMode: SelectionMode = SelectionMode.RECTANGLE,
     val annotationColor: Int = 0xFF6FA8F0.toInt(),
+    /** How many of a conversation's most recent images still get resent with each follow-up
+     * request — older ones are dropped from the request (their text stays). Bounds per-turn
+     * payload size regardless of how long a conversation gets; see ChatViewModel. */
+    val imageContextWindowSize: Int = 3,
 )
 
 class SettingsRepository(context: Context) {
@@ -44,6 +48,7 @@ class SettingsRepository(context: Context) {
         val ACTIVE_PROVIDER = stringPreferencesKey("active_provider")
         val DEFAULT_SELECTION_MODE = stringPreferencesKey("default_selection_mode")
         val ANNOTATION_COLOR = intPreferencesKey("annotation_color")
+        val IMAGE_CONTEXT_WINDOW_SIZE = intPreferencesKey("image_context_window_size")
         fun modelKey(provider: AiProvider) = stringPreferencesKey("model_${provider.name}")
     }
 
@@ -67,6 +72,7 @@ class SettingsRepository(context: Context) {
             defaultSelectionMode = prefs[Keys.DEFAULT_SELECTION_MODE]?.let { runCatching { SelectionMode.valueOf(it) }.getOrNull() }
                 ?: SelectionMode.RECTANGLE,
             annotationColor = prefs[Keys.ANNOTATION_COLOR] ?: 0xFF6FA8F0.toInt(),
+            imageContextWindowSize = prefs[Keys.IMAGE_CONTEXT_WINDOW_SIZE] ?: 3,
         )
     }
 
@@ -82,4 +88,5 @@ class SettingsRepository(context: Context) {
     suspend fun setModel(provider: AiProvider, model: String) = store.edit { it[Keys.modelKey(provider)] = model }
     suspend fun setDefaultSelectionMode(mode: SelectionMode) = store.edit { it[Keys.DEFAULT_SELECTION_MODE] = mode.name }
     suspend fun setAnnotationColor(color: Int) = store.edit { it[Keys.ANNOTATION_COLOR] = color }
+    suspend fun setImageContextWindowSize(size: Int) = store.edit { it[Keys.IMAGE_CONTEXT_WINDOW_SIZE] = size }
 }

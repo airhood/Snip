@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -15,6 +16,11 @@ class GeminiClient : AiClient {
 
     override fun streamReply(apiKey: String, model: String, history: List<ChatTurn>): Flow<StreamEvent> =
         callbackFlow {
+            // usageMetadata is cumulative and repeated on every chunk — keep only the latest
+            // values instead of emitting (and overcounting) on each one.
+            var inputTokens = 0
+            var outputTokens = 0
+
             val body = buildJsonObject {
                 putJsonArray("contents") {
                     history.forEach { turn ->
@@ -52,8 +58,19 @@ class GeminiClient : AiClient {
                         val parts = candidate?.get("content")?.jsonObject?.get("parts")?.jsonArray
                         val text = parts?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
                         if (!text.isNullOrEmpty()) trySend(StreamEvent.TextDelta(text))
+
+                        json["usageMetadata"]?.jsonObject?.let { usage ->
+                            inputTokens = usage["promptTokenCount"]?.jsonPrimitive?.int ?: inputTokens
+                            val output = usage["candidatesTokenCount"]?.jsonPrimitive?.int ?: 0
+                            val thoughts = usage["thoughtsTokenCount"]?.jsonPrimitive?.int ?: 0
+                            outputTokens = output + thoughts
+                        }
+
                         val finishReason = candidate?.get("finishReason")?.jsonPrimitive?.content
-                        if (finishReason != null) trySend(StreamEvent.Done)
+                        if (finishReason != null) {
+                            trySend(StreamEvent.Usage(inputTokens, outputTokens))
+                            trySend(StreamEvent.Done)
+                        }
                     }
                 },
                 onFailure = { t, _ -> trySend(StreamEvent.Error(t.message ?: "Gemini network error")); close() },

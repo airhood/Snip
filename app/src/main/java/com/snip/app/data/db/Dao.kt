@@ -41,3 +41,30 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE conversationId = :conversationId")
     suspend fun deleteForConversation(conversationId: Long)
 }
+
+data class ModelUsageTotals(
+    val provider: String,
+    val model: String,
+    val totalInputTokens: Int,
+    val totalOutputTokens: Int,
+    val turnCount: Int,
+)
+
+@Dao
+interface UsageDao {
+    @Insert
+    suspend fun insert(record: UsageRecordEntity): Long
+
+    @Query(
+        """
+        SELECT provider, model,
+               SUM(inputTokens) AS totalInputTokens,
+               SUM(outputTokens) AS totalOutputTokens,
+               COUNT(*) AS turnCount
+        FROM usage_records
+        GROUP BY provider, model
+        ORDER BY (totalInputTokens + totalOutputTokens) DESC
+        """
+    )
+    fun observeTotalsByModel(): Flow<List<ModelUsageTotals>>
+}
