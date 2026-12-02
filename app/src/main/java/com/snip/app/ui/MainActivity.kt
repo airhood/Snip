@@ -288,7 +288,7 @@ private fun SettingsTabContent(app: SnipApplication, modifier: Modifier = Modifi
 
                 SettingsSection(title = "이미지 컨텍스트") {
                     Text(
-                        "대화를 이어갈 때 최근 이미지 몇 장까지 다시 전송할지 — 오래된 이미지는 글자만 남고 전송에서 빠져요",
+                        "이미지가 쌓이면 최근 몇 장까지만 남기고 정리할지 — 평소엔 전부 보내서 캐시 효율을 유지하고, 너무 많이 쌓였을 때만 한 번에 정리해요",
                         color = TextMuted,
                         style = MaterialTheme.typography.labelMedium,
                     )

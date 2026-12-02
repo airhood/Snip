@@ -19,6 +19,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+/** How many images beyond the user's configured window can still accumulate before a trim
+ * happens — see buildTurnsForRequest for why this needs to be "rare", not "every request". */
+private const val IMAGE_TRIM_HYSTERESIS_GAP = 10
+
 data class DisplayMessage(val role: ChatRole, val text: String, val imagePath: String?)
 
 data class ChatUiState(
@@ -138,15 +142,28 @@ class ChatViewModel(private val app: SnipApplication) : ViewModel() {
         // Every turn resends the *entire* history, so an old image re-encoded as base64 text on
         // every single follow-up made a long-lived, often-reused conversation's request body
         // grow unboundedly — slower each time, and eventually large enough that serializing it
-        // to a JSON string threw OutOfMemoryError outright. The model already "saw" an old image
-        // when it answered about it; only the most recent few (user-configurable) actually need
-        // to travel again.
+        // to a JSON string threw OutOfMemoryError outright.
+        //
+        // The first fix recomputed "keep last N images" on *every* request. That's worse than
+        // the bug it fixed: prefix caching needs a byte-identical prefix, and sliding the window
+        // on every new image retroactively edits an older message's content (its image vanishes)
+        // instead of just appending new content at the tail. That breaks the cached prefix for
+        // everything after it — on every single turn, if images arrive often — forcing full-price
+        // reprocessing of the whole growing history each time. Measured effect: cache hit rate
+        // dropped to 0% and cost rose rather than fell.
+        //
+        // Fix: hysteresis. Don't touch anything until the image count crosses a much higher
+        // ceiling, then trim once, hard, back down to the target window. Below the ceiling, every
+        // request is a pure append (new message added, nothing earlier changed) — exactly what
+        // caching needs — so this only pays the "rebuild the cache" cost once per `HYSTERESIS_GAP`
+        // images instead of once per image.
         val imageWindowSize = app.settingsRepository.settings.first().imageContextWindowSize
-        val idsToKeepImageFor = entities
-            .filter { it.imagePath != null }
-            .takeLast(imageWindowSize)
-            .map { it.id }
-            .toSet()
+        val imageEntities = entities.filter { it.imagePath != null }
+        val idsToKeepImageFor = if (imageEntities.size <= imageWindowSize + IMAGE_TRIM_HYSTERESIS_GAP) {
+            imageEntities.map { it.id }.toSet()
+        } else {
+            imageEntities.takeLast(imageWindowSize).map { it.id }.toSet()
+        }
         return entities.map { entity ->
             val images = if (entity.id in idsToKeepImageFor) {
                 entity.imagePath?.let { CaptureStore.base64PngFromPath(it) }
